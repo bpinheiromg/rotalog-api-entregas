@@ -50,6 +50,7 @@ app.use(function(req, res, next) {
 });
 
 // Routes
+const authRoutes = require('./routes/auth');
 const entregasRoutes = require('./routes/entregas');
 const rastreamentoRoutes = require('./routes/rastreamento');
 const frotasRoutes = require('./routes/frotas');
@@ -72,6 +73,7 @@ app.get('/api/health', (req, res) => {
 });
 
 // Mount routes
+app.use('/api/auth', authRoutes);
 app.use('/api/entregas', authMiddleware, entregasRoutes);
 app.use('/api/rastreamento', rastreamentoRoutes); // FIXME: sem auth no rastreamento
 app.use('/api/frotas', authMiddleware, frotasRoutes);

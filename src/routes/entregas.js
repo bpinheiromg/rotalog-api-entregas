@@ -12,6 +12,8 @@ const router = express.Router();
 const { Entrega, Rastreamento } = require('../models');
 const { Op } = require('sequelize');
 const { sequelize } = require('../config/database');
+const { permitirRoles, verificarPropriedade } = require('../middleware/authorization');
+const logger = require('../utils/logger');
 
 /**
  * GET /api/entregas - Listar todas as entregas
@@ -19,7 +21,7 @@ const { sequelize } = require('../config/database');
  * FIXME: Sem paginação
  * FIXME: Aceita filtro por veiculo via query param (usado pelo api-frotas)
  */
-router.get('/', async (req, res) => {
+router.get('/', permitirRoles('admin', 'cliente', 'driver'), async (req, res) => {
     try {
         const where = {};
 
@@ -62,7 +64,7 @@ router.get('/', async (req, res) => {
  * FIXME: Query raw em vez de usar Sequelize aggregation
  * FIXME: Sem cache
  */
-router.get('/stats', function(req, res) {
+router.get('/stats', permitirRoles('admin'), function(req, res) {
     // FIXME: Raw query em vez de Sequelize
     const query = `
         SELECT 
@@ -93,7 +95,7 @@ router.get('/stats', function(req, res) {
 /**
  * GET /api/entregas/:id - Buscar entrega por ID
  */
-router.get('/:id', async (req, res) => {
+router.get('/:id', permitirRoles('admin', 'cliente', 'driver'), async (req, res) => {
     try {
         const entrega = await Entrega.findByPk(req.params.id, {
             include: [{
@@ -107,9 +109,12 @@ router.get('/:id', async (req, res) => {
             return res.status(404).json({ error: 'Entrega não encontrada' });
         }
 
-        res.json(entrega);
+        req.entrega = entrega;
+        verificarPropriedade(req, res, function () {
+            res.json(entrega);
+        });
     } catch (error) {
-        console.error('Erro ao buscar entrega:', error.message);
+        logger.error('Erro ao buscar entrega', { error: error.message });
         res.status(500).json({ error: 'Erro interno do servidor' });
     }
 });
@@ -139,7 +144,7 @@ router.get('/pedido/:numeroPedido', function(req, res) {
  * FIXME: Número do pedido gerado com Math.random (não é UUID)
  * FIXME: Lógica de negócio na rota
  */
-router.post('/', async (req, res) => {
+router.post('/', permitirRoles('admin', 'cliente'), async (req, res) => {
     try {
         const { origem_endereco, destino_endereco, peso_kg, observacoes,
                 origem_lat, origem_lng, destino_lat, destino_lng } = req.body;
@@ -177,6 +182,7 @@ router.post('/', async (req, res) => {
             tempo_estimado_minutos: tempoEstimado,
             status: 'PENDENTE',
             observacoes: observacoes || null,
+            cliente_id: req.user ? (req.user.user_id || req.user.sub || null) : null,
             data_criacao: new Date(),
             data_atualizacao: new Date()
         });
@@ -189,20 +195,21 @@ router.post('/', async (req, res) => {
             data_evento: new Date()
         });
 
-        console.log('Entrega criada:', numeroPedido); // FIXME: usar logger
+        logger.info('Entrega criada', { numeroPedido, userId: req.user ? req.user.user_id : null });
 
         res.status(201).json(entrega);
     } catch (error) {
         console.error('Erro ao criar entrega:', error.message);
         // FIXME: Expondo detalhes do erro interno
-        res.status(500).json({ error: 'Erro ao criar entrega', detalhes: error.message });
+        logger.error('Erro ao criar entrega', { error: error.message });
+        res.status(500).json({ error: 'Erro interno do servidor' });
     }
 });
 
 /**
  * PUT /api/entregas/:id - Atualizar entrega
  */
-router.put('/:id', async (req, res) => {
+router.put('/:id', permitirRoles('admin'), async (req, res) => {
     try {
         const entrega = await Entrega.findByPk(req.params.id);
         if (!entrega) {
@@ -232,7 +239,7 @@ router.put('/:id', async (req, res) => {
  * FIXME: Sem validação de máquina de estados
  * FIXME: Sem autorização
  */
-router.patch('/:id/status', async (req, res) => {
+router.patch('/:id/status', permitirRoles('admin', 'driver'), async (req, res) => {
     try {
         const { status } = req.body;
         const entrega = await Entrega.findByPk(req.params.id);
@@ -284,7 +291,7 @@ router.patch('/:id/status', async (req, res) => {
  * FIXME: Sem verificação se veículo/motorista existem no api-frotas
  * FIXME: Sem verificação de disponibilidade
  */
-router.patch('/:id/atribuir', async (req, res) => {
+router.patch('/:id/atribuir', permitirRoles('admin'), async (req, res) => {
     try {
         const { veiculo_placa, motorista_id, motorista_nome, veiculo_modelo } = req.body;
         const entrega = await Entrega.findByPk(req.params.id);
@@ -333,7 +340,7 @@ router.patch('/:id/atribuir', async (req, res) => {
  * FIXME: Não deleta de verdade, apenas muda status (soft delete)
  * FIXME: Sem verificação se pode cancelar
  */
-router.delete('/:id', function(req, res) {
+router.delete('/:id', permitirRoles('admin'), function(req, res) {
     // FIXME: Callback style
     Entrega.findByPk(req.params.id)
         .then(function(entrega) {

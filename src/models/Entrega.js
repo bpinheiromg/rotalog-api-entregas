@@ -29,6 +29,10 @@ const Entrega = sequelize.define('Entrega', {
         type: DataTypes.BIGINT,
         allowNull: true // FIXME: deveria ser obrigatório quando em trânsito
     },
+    cliente_id: {
+        type: DataTypes.BIGINT,
+        allowNull: true // FK para o cliente dono da entrega (RBAC)
+    },
     motorista_nome: {
         type: DataTypes.STRING(100),
         allowNull: true
