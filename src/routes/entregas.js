@@ -16,6 +16,7 @@ const { sequelize } = require('../config/database');
 const { permitirRoles, verificarPropriedade } = require('../middleware/authorization');
 const logger = require('../utils/logger');
 const { podeTransicionar, transicoesPermitidas, STATUS_VALIDOS } = require('../utils/stateMachine');
+const { validar, criarEntregaSchema, atualizarEntregaSchema, atribuirEntregaSchema, atualizarStatusSchema } = require('../middleware/validation');
 
 /**
  * GET /api/entregas - Listar todas as entregas
@@ -144,15 +145,10 @@ router.get('/pedido/:numeroPedido', function(req, res) {
  * FIXME: Número do pedido gerado com Math.random (não é UUID)
  * FIXME: Lógica de negócio na rota
  */
-router.post('/', permitirRoles('admin', 'cliente'), async (req, res) => {
+router.post('/', permitirRoles('admin', 'cliente'), validar(criarEntregaSchema), async (req, res) => {
     try {
         const { origem_endereco, destino_endereco, peso_kg, observacoes,
-                origem_lat, origem_lng, destino_lat, destino_lng } = req.body;
-
-        // FIXME: Validação inline
-        if (!origem_endereco || !destino_endereco) {
-            return res.status(400).json({ error: 'Endereços de origem e destino são obrigatórios' });
-        }
+                origem_lat, origem_lng, destino_lat, destino_lng } = req.validated;
 
         // Número do pedido com UUID v4 (122 bits de aleatoriedade)
         const numeroPedido = 'PED-' + Date.now() + '-' + crypto.randomUUID();
@@ -208,14 +204,14 @@ router.post('/', permitirRoles('admin', 'cliente'), async (req, res) => {
 /**
  * PUT /api/entregas/:id - Atualizar entrega
  */
-router.put('/:id', permitirRoles('admin'), async (req, res) => {
+router.put('/:id', permitirRoles('admin'), validar(atualizarEntregaSchema), async (req, res) => {
     try {
         const entrega = await Entrega.findByPk(req.params.id);
         if (!entrega) {
             return res.status(404).json({ error: 'Entrega não encontrada' });
         }
 
-        const { origem_endereco, destino_endereco, peso_kg, observacoes } = req.body;
+        const { origem_endereco, destino_endereco, peso_kg, observacoes } = req.validated;
 
         // FIXME: Sem validação de campos
         if (origem_endereco) entrega.origem_endereco = origem_endereco;
@@ -238,9 +234,9 @@ router.put('/:id', permitirRoles('admin'), async (req, res) => {
  * FIXME: Sem validação de máquina de estados
  * FIXME: Sem autorização
  */
-router.patch('/:id/status', permitirRoles('admin', 'driver'), async (req, res) => {
+router.patch('/:id/status', permitirRoles('admin', 'driver'), validar(atualizarStatusSchema), async (req, res) => {
     try {
-        const { status } = req.body;
+        const { status } = req.validated;
         const entrega = await Entrega.findByPk(req.params.id);
 
         if (!entrega) {
@@ -300,17 +296,13 @@ router.patch('/:id/status', permitirRoles('admin', 'driver'), async (req, res) =
  * FIXME: Sem verificação se veículo/motorista existem no api-frotas
  * FIXME: Sem verificação de disponibilidade
  */
-router.patch('/:id/atribuir', permitirRoles('admin'), async (req, res) => {
+router.patch('/:id/atribuir', permitirRoles('admin'), validar(atribuirEntregaSchema), async (req, res) => {
     try {
-        const { veiculo_placa, motorista_id, motorista_nome, veiculo_modelo } = req.body;
+        const { veiculo_placa, motorista_id, motorista_nome, veiculo_modelo } = req.validated;
         const entrega = await Entrega.findByPk(req.params.id);
 
         if (!entrega) {
             return res.status(404).json({ error: 'Entrega não encontrada' });
-        }
-
-        if (!veiculo_placa || !motorista_id) {
-            return res.status(400).json({ error: 'Placa do veículo e ID do motorista são obrigatórios' });
         }
 
         // FIXME: Sem validação se veículo existe no api-frotas

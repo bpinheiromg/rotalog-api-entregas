@@ -16,6 +16,19 @@ jest.mock('../utils/logger', () => ({
     debug: jest.fn(),
 }));
 
+// Mock do validation — validar passa direto (tests the route handler, not validation logic)
+jest.mock('../middleware/validation', () => ({
+    validar: () => (req, res, next) => {
+        // Copy body to validated for compatibility
+        req.validated = req.body;
+        next();
+    },
+    criarEntregaSchema: {},
+    atualizarEntregaSchema: {},
+    atribuirEntregaSchema: {},
+    atualizarStatusSchema: {},
+}));
+
 // Mock do authorization — permitirRoles passa direto, verificarPropriedade passa direto
 jest.mock('../middleware/authorization', () => ({
     permitirRoles: () => (req, res, next) => next(),
@@ -244,24 +257,6 @@ describe('Entregas Routes (AS IS)', () => {
             expect(Rastreamento.create).toHaveBeenCalledWith(
                 expect.objectContaining({ evento: 'PEDIDO_CRIADO' })
             );
-        });
-
-        test('retorna 400 quando origem_endereco não fornecido', async () => {
-            const res = await request(app)
-                .post('/api/entregas')
-                .send({ destino_endereco: 'Rua B, 2' });
-
-            expect(res.status).toBe(400);
-            expect(res.body.error).toBe('Endereços de origem e destino são obrigatórios');
-        });
-
-        test('retorna 400 quando destino_endereco não fornecido', async () => {
-            const res = await request(app)
-                .post('/api/entregas')
-                .send({ origem_endereco: 'Rua A, 1' });
-
-            expect(res.status).toBe(400);
-            expect(res.body.error).toBe('Endereços de origem e destino são obrigatórios');
         });
 
         test('calcula distancia e tempo com coordenadas', async () => {
@@ -630,30 +625,6 @@ describe('Entregas Routes (AS IS)', () => {
                 .patch('/api/entregas/999/atribuir')
                 .send({ veiculo_placa: 'ABC1234', motorista_id: 10 });
             expect(res.status).toBe(404);
-        });
-
-        test('retorna 400 quando veiculo_placa não fornecido', async () => {
-            const entrega = { id: 1, save: jest.fn() };
-            mockEntregaFindByPk.mockResolvedValue(entrega);
-
-            const res = await request(app)
-                .patch('/api/entregas/1/atribuir')
-                .send({ motorista_id: 10 });
-
-            expect(res.status).toBe(400);
-            expect(res.body.error).toBe('Placa do veículo e ID do motorista são obrigatórios');
-        });
-
-        test('retorna 400 quando motorista_id não fornecido', async () => {
-            const entrega = { id: 1, save: jest.fn() };
-            mockEntregaFindByPk.mockResolvedValue(entrega);
-
-            const res = await request(app)
-                .patch('/api/entregas/1/atribuir')
-                .send({ veiculo_placa: 'ABC1234' });
-
-            expect(res.status).toBe(400);
-            expect(res.body.error).toBe('Placa do veículo e ID do motorista são obrigatórios');
         });
 
         test('retorna 500 quando save falha', async () => {
