@@ -13,9 +13,23 @@
 
 const express = require('express');
 const dotenv = require('dotenv');
+const fs = require('fs');
+const path = require('path');
+const yaml = require('js-yaml');
+const swaggerUi = require('swagger-ui-express');
 
 // Load environment variables
 dotenv.config();
+
+// Carrega a especificação OpenAPI estática (fonte de verdade da documentação).
+const openapiPath = path.resolve(__dirname, '..', 'docs', 'openapi.yaml');
+let openapiSpec = {};
+try {
+    openapiSpec = yaml.load(fs.readFileSync(openapiPath, 'utf8')) || {};
+} catch (error) {
+    // FIXME: em produção a doc deveria estar sempre presente; aqui degrada silenciosamente.
+    console.error('Não foi possível carregar docs/openapi.yaml:', error.message);
+}
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -54,6 +68,14 @@ const authRoutes = require('./routes/auth');
 const entregasRoutes = require('./routes/entregas');
 const rastreamentoRoutes = require('./routes/rastreamento');
 const frotasRoutes = require('./routes/frotas');
+
+// Swagger UI — documentação interativa da API (carrega docs/openapi.yaml)
+app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(openapiSpec));
+
+// Raiz redireciona para a documentação
+app.get('/', (req, res) => {
+    res.redirect('/api-docs');
+});
 
 /**
  * Health check endpoint
@@ -101,6 +123,7 @@ async function startServer() {
             console.log('=================================');
             console.log('');
             console.log('Endpoints disponíveis:');
+            console.log('  GET    /api-docs          (Swagger UI — documentação interativa)');
             console.log('  GET    /api/health');
             console.log('  GET    /api/entregas');
             console.log('  GET    /api/entregas/stats');
