@@ -53,7 +53,7 @@ router.get('/', permitirRoles('admin', 'cliente', 'driver'), async (req, res) =>
 
         res.json(entregas);
     } catch (error) {
-        console.error('Erro ao listar entregas:', error.message); // FIXME: usar logger
+        logger.error('Erro ao listar entregas', { error: error.message });
         res.status(500).json({ error: 'Erro interno do servidor' });
     }
 });
@@ -87,7 +87,7 @@ router.get('/stats', permitirRoles('admin'), function(req, res) {
             });
         })
         .catch(function(error) {
-            console.error('Erro ao buscar estatísticas:', error.message);
+            logger.error('Erro ao buscar estatísticas', { error: error.message });
             res.status(500).json({ error: 'Erro ao buscar estatísticas' });
         });
 });
@@ -132,7 +132,7 @@ router.get('/pedido/:numeroPedido', function(req, res) {
             res.json(entrega);
         })
         .catch(function(error) {
-            console.error('Erro ao buscar pedido:', error.message);
+            logger.error('Erro ao buscar pedido', { error: error.message });
             res.status(500).json({ error: 'Erro interno do servidor' });
         });
 });
@@ -199,7 +199,6 @@ router.post('/', permitirRoles('admin', 'cliente'), async (req, res) => {
 
         res.status(201).json(entrega);
     } catch (error) {
-        console.error('Erro ao criar entrega:', error.message);
         // FIXME: Expondo detalhes do erro interno
         logger.error('Erro ao criar entrega', { error: error.message });
         res.status(500).json({ error: 'Erro interno do servidor' });
@@ -228,7 +227,7 @@ router.put('/:id', permitirRoles('admin'), async (req, res) => {
         await entrega.save();
         res.json(entrega);
     } catch (error) {
-        console.error('Erro ao atualizar entrega:', error.message);
+        logger.error('Erro ao atualizar entrega', { error: error.message });
         res.status(500).json({ error: 'Erro ao atualizar entrega' });
     }
 });
@@ -276,11 +275,11 @@ router.patch('/:id/status', permitirRoles('admin', 'driver'), async (req, res) =
             data_evento: new Date()
         });
 
-        console.log('Status atualizado:', entrega.numero_pedido, statusAnterior, '->', status);
+        logger.info('Status atualizado', { numeroPedido: entrega.numero_pedido, de: statusAnterior, para: status });
 
         res.json(entrega);
     } catch (error) {
-        console.error('Erro ao atualizar status:', error.message);
+        logger.error('Erro ao atualizar status', { error: error.message });
         res.status(500).json({ error: 'Erro ao atualizar status' });
     }
 });
@@ -325,11 +324,11 @@ router.patch('/:id/atribuir', permitirRoles('admin'), async (req, res) => {
             data_evento: new Date()
         });
 
-        console.log('Entrega atribuída:', entrega.numero_pedido, 'veículo:', veiculo_placa);
+        logger.info('Entrega atribuída', { numeroPedido: entrega.numero_pedido, veiculo: veiculo_placa });
 
         res.json(entrega);
     } catch (error) {
-        console.error('Erro ao atribuir entrega:', error.message);
+        logger.error('Erro ao atribuir entrega', { error: error.message });
         res.status(500).json({ error: 'Erro ao atribuir entrega' });
     }
 });
@@ -364,7 +363,7 @@ router.delete('/:id', permitirRoles('admin'), function(req, res) {
             });
         })
         .catch(function(error) {
-            console.error('Erro ao cancelar entrega:', error.message);
+            logger.error('Erro ao cancelar entrega', { error: error.message });
             res.status(500).json({ error: 'Erro ao cancelar entrega' });
         });
 });
