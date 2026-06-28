@@ -57,14 +57,20 @@ jest.mock('../models', () => ({
     },
 }));
 
-jest.mock('../config/database', () => ({
-    sequelize: {
-        query: jest.fn(),
-        constructor: {
-            QueryTypes: { SELECT: 'SELECT' },
+jest.mock('../config/database', () => {
+    const fn = jest.fn((name, col) => ({ fn: name, col }));
+    const col = jest.fn((name) => ({ col: name }));
+    return {
+        sequelize: {
+            query: jest.fn(),
+            fn,
+            col,
+            constructor: {
+                QueryTypes: { SELECT: 'SELECT' },
+            },
         },
-    },
-}));
+    };
+});
 
 const logger = require('../utils/logger');
 const { Rastreamento } = require('../models');
@@ -144,7 +150,7 @@ describe('Entregas Routes (AS IS)', () => {
     // =========================================================
     describe('GET /api/entregas/stats', () => {
         test('retorna estatísticas agregadas', async () => {
-            sequelize.query.mockResolvedValue([
+            mockEntregaFindAll.mockResolvedValue([
                 { status: 'PENDENTE', total: '5', distancia_media: '10', peso_medio: '2' },
                 { status: 'ENTREGUE', total: '3', distancia_media: '20', peso_medio: '3' },
             ]);
@@ -155,8 +161,8 @@ describe('Entregas Routes (AS IS)', () => {
             expect(res.body.gerado_em).toBeDefined();
         });
 
-        test('retorna 500 quando sequelize.query falha', async () => {
-            sequelize.query.mockRejectedValue(new Error('DB error'));
+        test('retorna 500 quando Entrega.findAll falha', async () => {
+            mockEntregaFindAll.mockRejectedValue(new Error('DB error'));
             const res = await request(app).get('/api/entregas/stats');
             expect(res.status).toBe(500);
             expect(res.body.error).toBe('Erro ao buscar estatísticas');

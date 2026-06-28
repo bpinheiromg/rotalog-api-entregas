@@ -65,32 +65,30 @@ router.get('/', permitirRoles('admin', 'cliente', 'driver'), async (req, res) =>
  * FIXME: Query raw em vez de usar Sequelize aggregation
  * FIXME: Sem cache
  */
-router.get('/stats', permitirRoles('admin'), function(req, res) {
-    // FIXME: Raw query em vez de Sequelize
-    const query = `
-        SELECT 
-            status,
-            COUNT(*) as total,
-            COALESCE(AVG(distancia_km), 0) as distancia_media,
-            COALESCE(AVG(peso_kg), 0) as peso_medio
-        FROM entregas.entregas
-        GROUP BY status
-    `;
-
-    sequelize.query(query, { type: sequelize.constructor.QueryTypes.SELECT })
-        .then(function(stats) {
-            const totalEntregas = stats.reduce(function(acc, s) { return acc + parseInt(s.total); }, 0);
-            
-            res.json({
-                total: totalEntregas,
-                por_status: stats,
-                gerado_em: new Date().toISOString()
-            });
-        })
-        .catch(function(error) {
-            logger.error('Erro ao buscar estatísticas', { error: error.message });
-            res.status(500).json({ error: 'Erro ao buscar estatísticas' });
+router.get('/stats', permitirRoles('admin'), async (req, res) => {
+    try {
+        const stats = await Entrega.findAll({
+            attributes: [
+                'status',
+                [sequelize.fn('COUNT', sequelize.col('id')), 'total'],
+                [sequelize.fn('AVG', sequelize.col('distancia_km')), 'distancia_media'],
+                [sequelize.fn('AVG', sequelize.col('peso_kg')), 'peso_medio'],
+            ],
+            group: ['status'],
+            raw: true,
         });
+
+        const totalEntregas = stats.reduce(function(acc, s) { return acc + parseInt(s.total, 10); }, 0);
+
+        res.json({
+            total: totalEntregas,
+            por_status: stats,
+            gerado_em: new Date().toISOString(),
+        });
+    } catch (error) {
+        logger.error('Erro ao buscar estatísticas', { error: error.message });
+        res.status(500).json({ error: 'Erro ao buscar estatísticas' });
+    }
 });
 
 /**
