@@ -1,203 +1,111 @@
 /**
  * Entregas Routes
- * 
- * FIXME: Mix de callbacks e async/await (60% callbacks)
- * FIXME: Sem validação de input com middleware
- * FIXME: Tratamento de erro inconsistente
- * FIXME: Lógica de negócio misturada nas rotas
+ *
+ * Refatorado conforme ADR-0002:
+ * - Validação centralizada via zod (R4)
+ * - Lógica de negócio no entregasService (R6)
+ * - Todos endpoints em async/await (R9)
+ * - Autorização e verificação de propriedade (R8, R10)
  */
 
 const crypto = require('crypto');
 const express = require('express');
 const router = express.Router();
 const { Entrega, Rastreamento } = require('../models');
-const { Op } = require('sequelize');
 const { sequelize } = require('../config/database');
 const { permitirRoles, verificarPropriedade } = require('../middleware/authorization');
 const logger = require('../utils/logger');
-const { podeTransicionar, transicoesPermitidas, STATUS_VALIDOS } = require('../utils/stateMachine');
 const { validar, criarEntregaSchema, atualizarEntregaSchema, atribuirEntregaSchema, atualizarStatusSchema } = require('../middleware/validation');
+const { EntregasService, AppError } = require('../services/entregasService');
+
+const entregasService = new EntregasService(Entrega, Rastreamento);
+
+function handleError(error, req, res) {
+    if (error instanceof AppError) {
+        var status = 500;
+        if (error.code === 'NOT_FOUND') status = 404;
+        if (error.code === 'INVALID_STATUS') status = 400;
+        if (error.code === 'INVALID_TRANSITION') status = 409;
+        var body = { error: error.message };
+        if (error.code === 'INVALID_TRANSITION') {
+            body.de = error.de;
+            body.para = error.para;
+            body.transicoesPermitidas = error.transicoesPermitidas;
+        }
+        return res.status(status).json(body);
+    }
+    logger.error('Erro inesperado', { error: error.message, path: req.path });
+    return res.status(500).json({ error: 'Erro interno do servidor' });
+}
 
 /**
- * GET /api/entregas - Listar todas as entregas
- * 
- * FIXME: Sem paginação
- * FIXME: Aceita filtro por veiculo via query param (usado pelo api-frotas)
+ * GET /api/entregas - Listar entregas
  */
 router.get('/', permitirRoles('admin', 'cliente', 'driver'), async (req, res) => {
     try {
         const where = {};
+        if (req.query.veiculo) where.veiculo_placa = req.query.veiculo;
+        if (req.query.status) where.status = req.query.status.toUpperCase();
+        if (req.query.motorista_id) where.motorista_id = req.query.motorista_id;
 
-        // Filtro por veículo (usado pelo api-frotas)
-        if (req.query.veiculo) {
-            where.veiculo_placa = req.query.veiculo;
-        }
-
-        // Filtro por status
-        if (req.query.status) {
-            where.status = req.query.status.toUpperCase();
-        }
-
-        // Filtro por motorista
-        if (req.query.motorista_id) {
-            where.motorista_id = req.query.motorista_id;
-        }
-
-        const entregas = await Entrega.findAll({
-            where,
-            order: [['data_criacao', 'DESC']],
-            include: [{
-                model: Rastreamento,
-                as: 'rastreamentos',
-                limit: 5, // FIXME: limit hardcoded
-                order: [['data_evento', 'DESC']]
-            }]
-        });
-
+        const entregas = await entregasService.listarEntregas(where);
         res.json(entregas);
     } catch (error) {
-        logger.error('Erro ao listar entregas', { error: error.message });
-        res.status(500).json({ error: 'Erro interno do servidor' });
+        handleError(error, req, res);
     }
 });
 
 /**
- * GET /api/entregas/stats - Estatísticas de entregas
- * 
- * FIXME: Query raw em vez de usar Sequelize aggregation
- * FIXME: Sem cache
+ * GET /api/entregas/stats - Estatísticas
  */
 router.get('/stats', permitirRoles('admin'), async (req, res) => {
     try {
-        const stats = await Entrega.findAll({
-            attributes: [
-                'status',
-                [sequelize.fn('COUNT', sequelize.col('id')), 'total'],
-                [sequelize.fn('AVG', sequelize.col('distancia_km')), 'distancia_media'],
-                [sequelize.fn('AVG', sequelize.col('peso_kg')), 'peso_medio'],
-            ],
-            group: ['status'],
-            raw: true,
-        });
-
-        const totalEntregas = stats.reduce(function(acc, s) { return acc + parseInt(s.total, 10); }, 0);
-
-        res.json({
-            total: totalEntregas,
-            por_status: stats,
-            gerado_em: new Date().toISOString(),
-        });
+        const stats = await entregasService.buscarEstatisticas(sequelize);
+        res.json(stats);
     } catch (error) {
-        logger.error('Erro ao buscar estatísticas', { error: error.message });
-        res.status(500).json({ error: 'Erro ao buscar estatísticas' });
+        handleError(error, req, res);
     }
 });
 
 /**
- * GET /api/entregas/:id - Buscar entrega por ID
+ * GET /api/entregas/:id - Buscar por ID
  */
 router.get('/:id', permitirRoles('admin', 'cliente', 'driver'), async (req, res) => {
     try {
-        const entrega = await Entrega.findByPk(req.params.id, {
-            include: [{
-                model: Rastreamento,
-                as: 'rastreamentos',
-                order: [['data_evento', 'DESC']]
-            }]
-        });
-
-        if (!entrega) {
-            return res.status(404).json({ error: 'Entrega não encontrada' });
-        }
-
+        const entrega = await entregasService.buscarPorId(req.params.id);
         req.entrega = entrega;
         verificarPropriedade(req, res, function () {
             res.json(entrega);
         });
     } catch (error) {
-        logger.error('Erro ao buscar entrega', { error: error.message });
-        res.status(500).json({ error: 'Erro interno do servidor' });
+        handleError(error, req, res);
     }
 });
 
 /**
  * GET /api/entregas/pedido/:numeroPedido - Buscar por número do pedido
  */
-router.get('/pedido/:numeroPedido', function(req, res) {
-    // FIXME: Callback style
-    Entrega.findOne({ where: { numero_pedido: req.params.numeroPedido } })
-        .then(function(entrega) {
-            if (!entrega) {
-                return res.status(404).json({ error: 'Pedido não encontrado' });
-            }
+router.get('/pedido/:numeroPedido', permitirRoles('admin', 'cliente', 'driver'), async (req, res) => {
+    try {
+        const entrega = await entregasService.buscarPorNumeroPedido(req.params.numeroPedido);
+        req.entrega = entrega;
+        verificarPropriedade(req, res, function () {
             res.json(entrega);
-        })
-        .catch(function(error) {
-            logger.error('Erro ao buscar pedido', { error: error.message });
-            res.status(500).json({ error: 'Erro interno do servidor' });
         });
+    } catch (error) {
+        handleError(error, req, res);
+    }
 });
 
 /**
- * POST /api/entregas - Criar nova entrega
- * 
- * FIXME: Validação inline (deveria usar middleware)
- * FIXME: Número do pedido gerado com Math.random (não é UUID)
- * FIXME: Lógica de negócio na rota
+ * POST /api/entregas - Criar entrega
  */
 router.post('/', permitirRoles('admin', 'cliente'), validar(criarEntregaSchema), async (req, res) => {
     try {
-        const { origem_endereco, destino_endereco, peso_kg, observacoes,
-                origem_lat, origem_lng, destino_lat, destino_lng } = req.validated;
-
-        // Número do pedido com UUID v4 (122 bits de aleatoriedade)
-        const numeroPedido = 'PED-' + Date.now() + '-' + crypto.randomUUID();
-
-        // FIXME: Cálculo de distância fake
-        let distanciaKm = null;
-        if (origem_lat && origem_lng && destino_lat && destino_lng) {
-            // FIXME: Fórmula simplificada - deveria usar Haversine ou API de rotas
-            const dLat = Math.abs(destino_lat - origem_lat);
-            const dLng = Math.abs(destino_lng - origem_lng);
-            distanciaKm = Math.sqrt(dLat * dLat + dLng * dLng) * 111; // FIXME: aproximação grosseira
-        }
-
-        // FIXME: Tempo estimado hardcoded
-        const tempoEstimado = distanciaKm ? Math.ceil(distanciaKm * 2) : null; // 2 min/km
-
-        const entrega = await Entrega.create({
-            numero_pedido: numeroPedido,
-            origem_endereco,
-            destino_endereco,
-            origem_lat: origem_lat || null,
-            origem_lng: origem_lng || null,
-            destino_lat: destino_lat || null,
-            destino_lng: destino_lng || null,
-            peso_kg: peso_kg || null,
-            distancia_km: distanciaKm,
-            tempo_estimado_minutos: tempoEstimado,
-            status: 'PENDENTE',
-            observacoes: observacoes || null,
-            cliente_id: req.user ? (req.user.user_id || req.user.sub || null) : null,
-            data_criacao: new Date(),
-            data_atualizacao: new Date()
-        });
-
-        // Criar evento de rastreamento inicial
-        await Rastreamento.create({
-            entrega_id: entrega.id,
-            evento: 'PEDIDO_CRIADO',
-            descricao: 'Pedido de entrega criado: ' + numeroPedido,
-            data_evento: new Date()
-        });
-
-        logger.info('Entrega criada', { numeroPedido, userId: req.user ? req.user.user_id : null });
-
+        const entrega = await entregasService.criarEntrega(req.validated, req.user);
         res.status(201).json(entrega);
     } catch (error) {
-        // FIXME: Expondo detalhes do erro interno
-        logger.error('Erro ao criar entrega', { error: error.message });
-        res.status(500).json({ error: 'Erro interno do servidor' });
+        handleError(error, req, res);
     }
 });
 
@@ -206,33 +114,15 @@ router.post('/', permitirRoles('admin', 'cliente'), validar(criarEntregaSchema),
  */
 router.put('/:id', permitirRoles('admin'), validar(atualizarEntregaSchema), async (req, res) => {
     try {
-        const entrega = await Entrega.findByPk(req.params.id);
-        if (!entrega) {
-            return res.status(404).json({ error: 'Entrega não encontrada' });
-        }
-
-        const { origem_endereco, destino_endereco, peso_kg, observacoes } = req.validated;
-
-        // FIXME: Sem validação de campos
-        if (origem_endereco) entrega.origem_endereco = origem_endereco;
-        if (destino_endereco) entrega.destino_endereco = destino_endereco;
-        if (peso_kg !== undefined) entrega.peso_kg = peso_kg;
-        if (observacoes !== undefined) entrega.observacoes = observacoes;
-        entrega.data_atualizacao = new Date();
-
-        await entrega.save();
+        const entrega = await entregasService.atualizarEntrega(req.params.id, req.validated);
         res.json(entrega);
     } catch (error) {
-        logger.error('Erro ao atualizar entrega', { error: error.message });
-        res.status(500).json({ error: 'Erro ao atualizar entrega' });
+        handleError(error, req, res);
     }
 });
 
 /**
- * PATCH /api/entregas/:id/status - Atualizar status da entrega
- * 
- * FIXME: Sem validação de máquina de estados
- * FIXME: Sem autorização
+ * PATCH /api/entregas/:id/status - Atualizar status
  */
 router.patch('/:id/status', permitirRoles('admin', 'driver'), validar(atualizarStatusSchema), async (req, res) => {
     try {
@@ -246,135 +136,54 @@ router.patch('/:id/status', permitirRoles('admin', 'driver'), validar(atualizarS
         req.entrega = entrega;
 
         verificarPropriedade(req, res, async function () {
-            if (!STATUS_VALIDOS.includes(status)) {
-                return res.status(400).json({ error: 'Status inválido', statusValidos: STATUS_VALIDOS });
+            try {
+                const updated = await entregasService.atualizarStatus(req.params.id, status);
+                res.json(updated);
+            } catch (error) {
+                handleError(error, req, res);
             }
-
-            if (!podeTransicionar(entrega.status, status)) {
-                return res.status(409).json({
-                    error: 'Transição de estado inválida',
-                    de: entrega.status,
-                    para: status,
-                    transicoesPermitidas: transicoesPermitidas(entrega.status),
-                });
-            }
-
-            const statusAnterior = entrega.status;
-            entrega.status = status;
-            entrega.data_atualizacao = new Date();
-
-            if (status === 'EM_TRANSITO') {
-                entrega.data_coleta = new Date();
-            }
-            if (status === 'ENTREGUE') {
-                entrega.data_entrega = new Date();
-            }
-
-            await entrega.save();
-
-            // Registrar evento de rastreamento
-            await Rastreamento.create({
-                entrega_id: entrega.id,
-                evento: 'STATUS_ALTERADO',
-                descricao: 'Status alterado de ' + statusAnterior + ' para ' + status,
-                data_evento: new Date()
-            });
-
-            logger.info('Status atualizado', { numeroPedido: entrega.numero_pedido, de: statusAnterior, para: status });
-
-            res.json(entrega);
         });
     } catch (error) {
-        logger.error('Erro ao atualizar status', { error: error.message });
-        res.status(500).json({ error: 'Erro ao atualizar status' });
+        handleError(error, req, res);
     }
 });
 
 /**
- * PATCH /api/entregas/:id/atribuir - Atribuir veículo e motorista à entrega
- * 
- * FIXME: Sem verificação se veículo/motorista existem no api-frotas
- * FIXME: Sem verificação de disponibilidade
+ * PATCH /api/entregas/:id/atribuir - Atribuir veículo e motorista
  */
 router.patch('/:id/atribuir', permitirRoles('admin'), validar(atribuirEntregaSchema), async (req, res) => {
     try {
-        const { veiculo_placa, motorista_id, motorista_nome, veiculo_modelo } = req.validated;
+        const entrega = await entregasService.atribuirEntrega(req.params.id, req.validated);
+        res.json(entrega);
+    } catch (error) {
+        handleError(error, req, res);
+    }
+});
+
+/**
+ * DELETE /api/entregas/:id - Cancelar entrega
+ */
+router.delete('/:id', permitirRoles('admin'), async (req, res) => {
+    try {
         const entrega = await Entrega.findByPk(req.params.id);
 
         if (!entrega) {
             return res.status(404).json({ error: 'Entrega não encontrada' });
         }
 
-        // FIXME: Sem validação se veículo existe no api-frotas
-        // FIXME: Sem validação se motorista existe no api-frotas
-        // FIXME: Sem validação de disponibilidade
+        req.entrega = entrega;
 
-        entrega.veiculo_placa = veiculo_placa;
-        entrega.motorista_id = motorista_id;
-        entrega.motorista_nome = motorista_nome || null;
-        entrega.veiculo_modelo = veiculo_modelo || null;
-        entrega.status = 'ATRIBUIDA';
-        entrega.data_atualizacao = new Date();
-
-        await entrega.save();
-
-        // Registrar evento
-        await Rastreamento.create({
-            entrega_id: entrega.id,
-            evento: 'ENTREGA_ATRIBUIDA',
-            descricao: 'Atribuída ao veículo ' + veiculo_placa + ' e motorista #' + motorista_id,
-            data_evento: new Date()
-        });
-
-        logger.info('Entrega atribuída', { numeroPedido: entrega.numero_pedido, veiculo: veiculo_placa });
-
-        res.json(entrega);
-    } catch (error) {
-        logger.error('Erro ao atribuir entrega', { error: error.message });
-        res.status(500).json({ error: 'Erro ao atribuir entrega' });
-    }
-});
-
-/**
- * DELETE /api/entregas/:id - Cancelar entrega
- * 
- * FIXME: Não deleta de verdade, apenas muda status (soft delete)
- * FIXME: Sem verificação se pode cancelar
- */
-router.delete('/:id', permitirRoles('admin'), function(req, res) {
-    // FIXME: Callback style
-    Entrega.findByPk(req.params.id)
-        .then(function(entrega) {
-            if (!entrega) {
-                return res.status(404).json({ error: 'Entrega não encontrada' });
+        verificarPropriedade(req, res, async function () {
+            try {
+                const result = await entregasService.cancelarEntrega(req.params.id);
+                res.json(result);
+            } catch (error) {
+                handleError(error, req, res);
             }
-
-            req.entrega = entrega;
-
-            verificarPropriedade(req, res, function () {
-                if (entrega.status === 'ENTREGUE') {
-                    return res.status(409).json({ error: 'Entregas finalizadas não podem ser canceladas' });
-                }
-
-                entrega.status = 'CANCELADA';
-                entrega.data_atualizacao = new Date();
-
-                return entrega.save().then(function() {
-                    return Rastreamento.create({
-                        entrega_id: entrega.id,
-                        evento: 'ENTREGA_CANCELADA',
-                        descricao: 'Entrega cancelada',
-                        data_evento: new Date()
-                    }).then(function() {
-                        res.json({ message: 'Entrega cancelada', entrega: entrega });
-                    });
-                });
-            });
-        })
-        .catch(function(error) {
-            logger.error('Erro ao cancelar entrega', { error: error.message });
-            res.status(500).json({ error: 'Erro ao cancelar entrega' });
         });
+    } catch (error) {
+        handleError(error, req, res);
+    }
 });
 
 module.exports = router;
