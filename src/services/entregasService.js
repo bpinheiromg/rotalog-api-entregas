@@ -7,8 +7,11 @@
  * - Testável sem dependência de Express
  */
 
+const axios = require('axios');
 const logger = require('../utils/logger');
 const { podeTransicionar, transicoesPermitidas, STATUS_VALIDOS } = require('../utils/stateMachine');
+
+const FROTAS_API = process.env.API_FROTAS_URL || 'http://localhost:8080';
 
 class AppError extends Error {
     constructor(message, code) {
@@ -23,17 +26,57 @@ class EntregasService {
         this.Rastreamento = Rastreamento;
     }
 
-    async listarEntregas(where) {
-        return this.Entrega.findAll({
+    async validarRecursos(placa, motoristaId) {
+        try {
+            const [veiculo, motorista] = await Promise.all([
+                axios.get(FROTAS_API + '/api/veiculos/' + placa),
+                axios.get(FROTAS_API + '/api/motoristas/' + motoristaId),
+            ]);
+            if (veiculo.data.status !== 'DISPONIVEL') {
+                var err = new AppError('Veículo ' + placa + ' não está disponível (status ' + veiculo.data.status + ')', 'EXTERNAL_VALIDATION_FAILED');
+                err.status = 409;
+                throw err;
+            }
+            if (motorista.data.status !== 'DISPONIVEL') {
+                var err2 = new AppError('Motorista ' + motoristaId + ' não está disponível', 'EXTERNAL_VALIDATION_FAILED');
+                err2.status = 409;
+                throw err2;
+            }
+            return { veiculo: veiculo.data, motorista: motorista.data };
+        } catch (error) {
+            if (axios.isAxiosError(error) && error.response && error.response.status === 404) {
+                var err3 = new AppError('Veículo ou motorista não encontrado no serviço de frotas', 'EXTERNAL_VALIDATION_FAILED');
+                err3.status = 404;
+                throw err3;
+            }
+            if (error.code === 'EXTERNAL_VALIDATION_FAILED') throw error;
+            var err4 = new AppError('Falha ao validar recursos externos', 'EXTERNAL_VALIDATION_FAILED');
+            err4.status = 502;
+            throw err4;
+        }
+    }
+
+    async listarEntregas(where, page, limit, trackingLimit) {
+        var offset = (page - 1) * limit;
+        var result = await this.Entrega.findAndCountAll({
             where,
             order: [['data_criacao', 'DESC']],
+            limit: limit,
+            offset: offset,
             include: [{
                 model: this.Rastreamento,
                 as: 'rastreamentos',
-                limit: 5,
+                limit: trackingLimit,
                 order: [['data_evento', 'DESC']],
             }],
         });
+        return {
+            data: result.rows,
+            total: result.count,
+            page: page,
+            limit: limit,
+            totalPages: Math.ceil(result.count / limit),
+        };
     }
 
     async buscarEstatisticas(sequelize) {
@@ -181,6 +224,9 @@ class EntregasService {
         if (!entrega) {
             throw new AppError('Entrega não encontrada', 'NOT_FOUND');
         }
+
+        // Validação externa contra api-frotas (R11 CWE-501)
+        await this.validarRecursos(dados.veiculo_placa, dados.motorista_id);
 
         entrega.veiculo_placa = dados.veiculo_placa;
         entrega.motorista_id = dados.motorista_id;

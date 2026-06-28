@@ -10,12 +10,16 @@ jest.mock('../utils/logger', () => ({
     debug: jest.fn(),
 }));
 
+jest.mock('axios');
+
+const axios = require('axios');
 const { EntregasService, AppError } = require('../services/entregasService');
 const logger = require('../utils/logger');
 
 const mockEntrega = {
     findByPk: jest.fn(),
     findAll: jest.fn(),
+    findAndCountAll: jest.fn(),
     findOne: jest.fn(),
     create: jest.fn(),
 };
@@ -31,12 +35,19 @@ afterEach(() => {
 
 describe('EntregasService', () => {
     describe('listarEntregas', () => {
-        test('retorna todas as entregas com where', async () => {
-            mockEntrega.findAll.mockResolvedValue([{ id: 1 }]);
-            const result = await service.listarEntregas({ status: 'PENDENTE' });
-            expect(result).toHaveLength(1);
-            const callArgs = mockEntrega.findAll.mock.calls[0][0];
+        test('retorna entregas paginadas', async () => {
+            mockEntrega.findAndCountAll.mockResolvedValue({ rows: [{ id: 1 }], count: 15 });
+            const result = await service.listarEntregas({ status: 'PENDENTE' }, 2, 10, 5);
+            expect(result.data).toHaveLength(1);
+            expect(result.total).toBe(15);
+            expect(result.page).toBe(2);
+            expect(result.limit).toBe(10);
+            expect(result.totalPages).toBe(2);
+            const callArgs = mockEntrega.findAndCountAll.mock.calls[0][0];
             expect(callArgs.where.status).toBe('PENDENTE');
+            expect(callArgs.limit).toBe(10);
+            expect(callArgs.offset).toBe(10); // (page-1) * limit
+            expect(callArgs.include[0].limit).toBe(5);
         });
     });
 
@@ -208,13 +219,20 @@ describe('EntregasService', () => {
     });
 
     describe('atribuirEntrega', () => {
-        test('atribui veículo e motorista', async () => {
+        test('atribui veículo e motorista após validação externa', async () => {
             const entrega = {
                 numero_pedido: 'PED-1', data_atualizacao: null,
                 save: jest.fn().mockResolvedValue(this),
             };
             mockEntrega.findByPk.mockResolvedValue(entrega);
             mockRastreamento.create.mockResolvedValue({});
+            // Mock validação externa — ambos disponíveis
+            axios.get.mockImplementation((url) => {
+                if (url.includes('/veiculos/')) {
+                    return Promise.resolve({ data: { status: 'DISPONIVEL' } });
+                }
+                return Promise.resolve({ data: { status: 'DISPONIVEL' } });
+            });
             const result = await service.atribuirEntrega(1, {
                 veiculo_placa: 'ABC1D23', motorista_id: 10,
             });
@@ -228,6 +246,95 @@ describe('EntregasService', () => {
             await expect(service.atribuirEntrega(999, {
                 veiculo_placa: 'ABC1D23', motorista_id: 1,
             })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+        });
+    });
+
+    describe('validarRecursos', () => {
+        test('retorna veículo e motorista quando ambos disponíveis', async () => {
+            axios.get.mockImplementation((url) => {
+                if (url.includes('/veiculos/')) {
+                    return Promise.resolve({ data: { status: 'DISPONIVEL', placa: 'ABC1D23' } });
+                }
+                return Promise.resolve({ data: { status: 'DISPONIVEL', id: 10 } });
+            });
+            const result = await service.validarRecursos('ABC1D23', 10);
+            expect(result.veiculo.status).toBe('DISPONIVEL');
+            expect(result.motorista.status).toBe('DISPONIVEL');
+        });
+
+        test('lança EXTERNAL_VALIDATION_FAILED quando veículo indisponível', async () => {
+            axios.get.mockImplementation((url) => {
+                if (url.includes('/veiculos/')) {
+                    return Promise.resolve({ data: { status: 'EM_USO' } });
+                }
+                return Promise.resolve({ data: { status: 'DISPONIVEL' } });
+            });
+            try {
+                await service.validarRecursos('ABC1D23', 10);
+                fail('should throw');
+            } catch (error) {
+                expect(error.code).toBe('EXTERNAL_VALIDATION_FAILED');
+                expect(error.status).toBe(409);
+                expect(error.message).toContain('não está disponível');
+            }
+        });
+
+        test('lança EXTERNAL_VALIDATION_FAILED quando motorista indisponível', async () => {
+            axios.get.mockImplementation((url) => {
+                if (url.includes('/veiculos/')) {
+                    return Promise.resolve({ data: { status: 'DISPONIVEL' } });
+                }
+                return Promise.resolve({ data: { status: 'OCUPADO' } });
+            });
+            try {
+                await service.validarRecursos('ABC1D23', 10);
+                fail('should throw');
+            } catch (error) {
+                expect(error.code).toBe('EXTERNAL_VALIDATION_FAILED');
+                expect(error.status).toBe(409);
+                expect(error.message).toContain('Motorista');
+            }
+        });
+
+        test('lança EXTERNAL_VALIDATION_FAILED com status 404 quando veículo não existe', async () => {
+            var notFoundErr = new Error('Not Found');
+            notFoundErr.response = { status: 404 };
+            axios.isAxiosError.mockReturnValue(true);
+            axios.get.mockRejectedValue(notFoundErr);
+            try {
+                await service.validarRecursos('INVALID', 99);
+                fail('should throw');
+            } catch (error) {
+                expect(error.code).toBe('EXTERNAL_VALIDATION_FAILED');
+                expect(error.status).toBe(404);
+                expect(error.message).toContain('não encontrado');
+            }
+        });
+
+        test('lança EXTERNAL_VALIDATION_FAILED com status 502 quando api-frotas falha', async () => {
+            axios.isAxiosError.mockReturnValue(true);
+            var netErr = new Error('Network Error');
+            netErr.response = { status: 500 };
+            axios.get.mockRejectedValue(netErr);
+            try {
+                await service.validarRecursos('ABC1D23', 10);
+                fail('should throw');
+            } catch (error) {
+                expect(error.code).toBe('EXTERNAL_VALIDATION_FAILED');
+                expect(error.status).toBe(502);
+                expect(error.message).toContain('Falha ao validar recursos');
+            }
+        });
+
+        test('propaga EXTERNAL_VALIDATION_FAILED existente', async () => {
+            var existingErr = new AppError('Veículo indisponível', 'EXTERNAL_VALIDATION_FAILED');
+            existingErr.status = 409;
+            axios.get.mockRejectedValue(existingErr);
+            axios.isAxiosError.mockReturnValue(false);
+            await expect(service.validarRecursos('ABC1D23', 10)).rejects.toMatchObject({
+                code: 'EXTERNAL_VALIDATION_FAILED',
+                status: 409,
+            });
         });
     });
 

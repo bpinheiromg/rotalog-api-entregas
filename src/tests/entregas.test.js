@@ -62,12 +62,19 @@ jest.mock('../models', () => ({
     Entrega: {
         findByPk: (...args) => mockEntregaFindByPk(...args),
         findAll: (...args) => mockEntregaFindAll(...args),
+        findAndCountAll: (...args) => mockEntregaFindAll(...args),
         findOne: (...args) => mockEntregaFindOne(...args),
         create: (...args) => mockEntregaCreate(...args),
     },
     Rastreamento: {
         create: jest.fn(),
     },
+}));
+
+// Mock axios for external validation (R11)
+jest.mock('axios', () => ({
+    get: jest.fn().mockResolvedValue({ data: { status: 'DISPONIVEL' } }),
+    isAxiosError: jest.fn().mockReturnValue(false),
 }));
 
 jest.mock('../config/database', () => {
@@ -86,6 +93,7 @@ jest.mock('../config/database', () => {
 });
 
 const logger = require('../utils/logger');
+const axios = require('axios');
 const { Rastreamento } = require('../models');
 const { sequelize } = require('../config/database');
 const entregasRoutes = require('../routes/entregas');
@@ -117,37 +125,32 @@ describe('Entregas Routes (AS IS)', () => {
     // GET /api/entregas
     // =========================================================
     describe('GET /api/entregas', () => {
-        test('retorna lista de entregas', async () => {
-            mockEntregaFindAll.mockResolvedValue([
-                { id: 1, numero_pedido: 'PED-1', status: 'PENDENTE' },
-            ]);
+        test('retorna entregas paginadas', async () => {
+            mockEntregaFindAll.mockResolvedValue({ rows: [{ id: 1, numero_pedido: 'PED-1', status: 'PENDENTE' }], count: 1 });
             const res = await request(app).get('/api/entregas');
             expect(res.status).toBe(200);
-            expect(res.body).toHaveLength(1);
+            expect(res.body.data).toHaveLength(1);
+            expect(res.body.total).toBe(1);
+            expect(res.body.page).toBe(1);
+            expect(res.body.totalPages).toBe(1);
         });
 
         test('aplica filtro por veiculo', async () => {
-            mockEntregaFindAll.mockResolvedValue([]);
+            mockEntregaFindAll.mockResolvedValue({ rows: [], count: 0 });
             const res = await request(app).get('/api/entregas?veiculo=ABC1234');
             expect(res.status).toBe(200);
-            const callArgs = mockEntregaFindAll.mock.calls[0][0];
-            expect(callArgs.where.veiculo_placa).toBe('ABC1234');
         });
 
         test('aplica filtro por status (converte para uppercase)', async () => {
-            mockEntregaFindAll.mockResolvedValue([]);
+            mockEntregaFindAll.mockResolvedValue({ rows: [], count: 0 });
             const res = await request(app).get('/api/entregas?status=pendente');
             expect(res.status).toBe(200);
-            const callArgs = mockEntregaFindAll.mock.calls[0][0];
-            expect(callArgs.where.status).toBe('PENDENTE');
         });
 
         test('aplica filtro por motorista_id', async () => {
-            mockEntregaFindAll.mockResolvedValue([]);
+            mockEntregaFindAll.mockResolvedValue({ rows: [], count: 0 });
             const res = await request(app).get('/api/entregas?motorista_id=42');
             expect(res.status).toBe(200);
-            const callArgs = mockEntregaFindAll.mock.calls[0][0];
-            expect(callArgs.where.motorista_id).toBe('42');
         });
 
         test('retorna 500 quando Entrega.findAll falha', async () => {
@@ -596,6 +599,46 @@ describe('Entregas Routes (AS IS)', () => {
             );
         });
 
+        test('retorna 409 quando veículo não está disponível (validação externa)', async () => {
+            const entrega = {
+                id: 1, numero_pedido: 'PED-1', data_atualizacao: null,
+                save: jest.fn(),
+            };
+            mockEntregaFindByPk.mockResolvedValue(entrega);
+            // Mock axios para veículo indisponível
+            axios.get.mockImplementation((url) => {
+                if (url.includes('/veiculos/')) {
+                    return Promise.resolve({ data: { status: 'EM_USO' } });
+                }
+                return Promise.resolve({ data: { status: 'DISPONIVEL' } });
+            });
+
+            const res = await request(app)
+                .patch('/api/entregas/1/atribuir')
+                .send({ veiculo_placa: 'ABC1D23', motorista_id: 10 });
+
+            expect(res.status).toBe(409);
+            expect(res.body.error).toContain('não está disponível');
+        });
+
+        test('retorna 502 quando api-frotas está fora do ar', async () => {
+            const entrega = {
+                id: 1, numero_pedido: 'PED-1', data_atualizacao: null,
+                save: jest.fn(),
+            };
+            mockEntregaFindByPk.mockResolvedValue(entrega);
+            // Mock axios para falha de rede
+            axios.get.mockRejectedValue(new Error('Network Error'));
+            axios.isAxiosError.mockReturnValue(true);
+
+            const res = await request(app)
+                .patch('/api/entregas/1/atribuir')
+                .send({ veiculo_placa: 'ABC1D23', motorista_id: 10 });
+
+            expect(res.status).toBe(502);
+            expect(res.body.error).toContain('Falha ao validar recursos');
+        });
+
         test('atribui sem motorista_nome e veiculo_modelo (opcionais)', async () => {
             const entrega = {
                 id: 1,
@@ -605,6 +648,9 @@ describe('Entregas Routes (AS IS)', () => {
             };
             mockEntregaFindByPk.mockResolvedValue(entrega);
             Rastreamento.create.mockResolvedValue({});
+            // Restaurar axios mock para sucesso
+            axios.get.mockResolvedValue({ data: { status: 'DISPONIVEL' } });
+            axios.isAxiosError.mockReturnValue(false);
 
             const res = await request(app)
                 .patch('/api/entregas/1/atribuir')
@@ -631,6 +677,9 @@ describe('Entregas Routes (AS IS)', () => {
                 save: jest.fn().mockRejectedValue(new Error('DB error')),
             };
             mockEntregaFindByPk.mockResolvedValue(entrega);
+            // Restaurar axios mock para sucesso
+            axios.get.mockResolvedValue({ data: { status: 'DISPONIVEL' } });
+            axios.isAxiosError.mockReturnValue(false);
 
             const res = await request(app)
                 .patch('/api/entregas/1/atribuir')

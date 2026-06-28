@@ -26,6 +26,7 @@ function handleError(error, req, res) {
         if (error.code === 'NOT_FOUND') status = 404;
         if (error.code === 'INVALID_STATUS') status = 400;
         if (error.code === 'INVALID_TRANSITION') status = 409;
+        if (error.code === 'EXTERNAL_VALIDATION_FAILED') status = error.status || 502;
         var body = { error: error.message };
         if (error.code === 'INVALID_TRANSITION') {
             body.de = error.de;
@@ -48,8 +49,12 @@ router.get('/', permitirRoles('admin', 'cliente', 'driver'), async (req, res) =>
         if (req.query.status) where.status = req.query.status.toUpperCase();
         if (req.query.motorista_id) where.motorista_id = req.query.motorista_id;
 
-        const entregas = await entregasService.listarEntregas(where);
-        res.json(entregas);
+        var page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+        var limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
+        var trackingLimit = Math.min(Math.max(parseInt(req.query.trackingLimit, 10) || 5, 0), 20);
+
+        const result = await entregasService.listarEntregas(where, page, limit, trackingLimit);
+        res.json(result);
     } catch (error) {
         handleError(error, req, res);
     }
