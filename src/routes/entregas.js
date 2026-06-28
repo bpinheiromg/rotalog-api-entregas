@@ -7,6 +7,7 @@
  * FIXME: Lógica de negócio misturada nas rotas
  */
 
+const crypto = require('crypto');
 const express = require('express');
 const router = express.Router();
 const { Entrega, Rastreamento } = require('../models');
@@ -153,8 +154,8 @@ router.post('/', permitirRoles('admin', 'cliente'), async (req, res) => {
             return res.status(400).json({ error: 'Endereços de origem e destino são obrigatórios' });
         }
 
-        // FIXME: Geração de número de pedido com Math.random
-        const numeroPedido = 'PED-' + Date.now() + '-' + Math.floor(Math.random() * 1000);
+        // Número do pedido com UUID v4 (122 bits de aleatoriedade)
+        const numeroPedido = 'PED-' + Date.now() + '-' + crypto.randomUUID();
 
         // FIXME: Cálculo de distância fake
         let distanciaKm = null;
