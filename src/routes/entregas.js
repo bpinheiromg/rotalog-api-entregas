@@ -247,37 +247,41 @@ router.patch('/:id/status', permitirRoles('admin', 'driver'), async (req, res) =
             return res.status(404).json({ error: 'Entrega não encontrada' });
         }
 
-        // FIXME: Validação de status fraca
-        const statusValidos = ['PENDENTE', 'ATRIBUIDA', 'EM_TRANSITO', 'ENTREGUE', 'CANCELADA'];
-        if (!statusValidos.includes(status)) {
-            return res.status(400).json({ error: 'Status inválido', statusValidos });
-        }
+        req.entrega = entrega;
 
-        // FIXME: Sem validação de transição de estado (pode ir de ENTREGUE para PENDENTE)
-        const statusAnterior = entrega.status;
-        entrega.status = status;
-        entrega.data_atualizacao = new Date();
+        verificarPropriedade(req, res, async function () {
+            // FIXME: Validação de status fraca
+            const statusValidos = ['PENDENTE', 'ATRIBUIDA', 'EM_TRANSITO', 'ENTREGUE', 'CANCELADA'];
+            if (!statusValidos.includes(status)) {
+                return res.status(400).json({ error: 'Status inválido', statusValidos });
+            }
 
-        if (status === 'EM_TRANSITO') {
-            entrega.data_coleta = new Date();
-        }
-        if (status === 'ENTREGUE') {
-            entrega.data_entrega = new Date();
-        }
+            // FIXME: Sem validação de transição de estado (pode ir de ENTREGUE para PENDENTE)
+            const statusAnterior = entrega.status;
+            entrega.status = status;
+            entrega.data_atualizacao = new Date();
 
-        await entrega.save();
+            if (status === 'EM_TRANSITO') {
+                entrega.data_coleta = new Date();
+            }
+            if (status === 'ENTREGUE') {
+                entrega.data_entrega = new Date();
+            }
 
-        // Registrar evento de rastreamento
-        await Rastreamento.create({
-            entrega_id: entrega.id,
-            evento: 'STATUS_ALTERADO',
-            descricao: 'Status alterado de ' + statusAnterior + ' para ' + status,
-            data_evento: new Date()
+            await entrega.save();
+
+            // Registrar evento de rastreamento
+            await Rastreamento.create({
+                entrega_id: entrega.id,
+                evento: 'STATUS_ALTERADO',
+                descricao: 'Status alterado de ' + statusAnterior + ' para ' + status,
+                data_evento: new Date()
+            });
+
+            logger.info('Status atualizado', { numeroPedido: entrega.numero_pedido, de: statusAnterior, para: status });
+
+            res.json(entrega);
         });
-
-        logger.info('Status atualizado', { numeroPedido: entrega.numero_pedido, de: statusAnterior, para: status });
-
-        res.json(entrega);
     } catch (error) {
         logger.error('Erro ao atualizar status', { error: error.message });
         res.status(500).json({ error: 'Erro ao atualizar status' });
@@ -347,18 +351,25 @@ router.delete('/:id', permitirRoles('admin'), function(req, res) {
                 return res.status(404).json({ error: 'Entrega não encontrada' });
             }
 
-            // FIXME: Sem verificação se já está entregue
-            entrega.status = 'CANCELADA';
-            entrega.data_atualizacao = new Date();
+            req.entrega = entrega;
 
-            return entrega.save().then(function() {
-                return Rastreamento.create({
-                    entrega_id: entrega.id,
-                    evento: 'ENTREGA_CANCELADA',
-                    descricao: 'Entrega cancelada',
-                    data_evento: new Date()
-                }).then(function() {
-                    res.json({ message: 'Entrega cancelada', entrega: entrega });
+            verificarPropriedade(req, res, function () {
+                if (entrega.status === 'ENTREGUE') {
+                    return res.status(409).json({ error: 'Entregas finalizadas não podem ser canceladas' });
+                }
+
+                entrega.status = 'CANCELADA';
+                entrega.data_atualizacao = new Date();
+
+                return entrega.save().then(function() {
+                    return Rastreamento.create({
+                        entrega_id: entrega.id,
+                        evento: 'ENTREGA_CANCELADA',
+                        descricao: 'Entrega cancelada',
+                        data_evento: new Date()
+                    }).then(function() {
+                        res.json({ message: 'Entrega cancelada', entrega: entrega });
+                    });
                 });
             });
         })

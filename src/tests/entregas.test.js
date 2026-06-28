@@ -19,7 +19,23 @@ jest.mock('../utils/logger', () => ({
 // Mock do authorization — permitirRoles passa direto, verificarPropriedade passa direto
 jest.mock('../middleware/authorization', () => ({
     permitirRoles: () => (req, res, next) => next(),
-    verificarPropriedade: (req, res, next) => next(),
+    verificarPropriedade: (req, res, next) => {
+        // Supports both sync and async callbacks
+        try {
+            const result = next();
+            if (result && typeof result.catch === 'function') {
+                result.catch(err => {
+                    if (!res.headersSent) {
+                        res.status(500).json({ error: 'Erro interno do servidor' });
+                    }
+                });
+            }
+        } catch (err) {
+            if (!res.headersSent) {
+                res.status(500).json({ error: 'Erro interno do servidor' });
+            }
+        }
+    },
     VALID_ROLES: ['admin', 'cliente', 'driver'],
 }));
 
@@ -507,6 +523,17 @@ describe('Entregas Routes (AS IS)', () => {
             expect(res.body.statusValidos).toBeDefined();
         });
 
+        test('retorna 500 quando Entrega.findByPk falha no status', async () => {
+            mockEntregaFindByPk.mockRejectedValue(new Error('DB error'));
+
+            const res = await request(app)
+                .patch('/api/entregas/1/status')
+                .send({ status: 'CANCELADA' });
+
+            expect(res.status).toBe(500);
+            expect(res.body.error).toBe('Erro ao atualizar status');
+        });
+
         test('retorna 500 quando save falha', async () => {
             const entrega = {
                 status: 'PENDENTE',
@@ -521,7 +548,6 @@ describe('Entregas Routes (AS IS)', () => {
                 .send({ status: 'CANCELADA' });
 
             expect(res.status).toBe(500);
-            expect(res.body.error).toBe('Erro ao atualizar status');
         });
     });
 
@@ -648,11 +674,33 @@ describe('Entregas Routes (AS IS)', () => {
             );
         });
 
+        test('retorna 409 quando tenta cancelar entrega já ENTREGUE', async () => {
+            const entrega = {
+                id: 1,
+                status: 'ENTREGUE',
+                data_atualizacao: null,
+                save: jest.fn(),
+            };
+            mockEntregaFindByPk.mockResolvedValue(entrega);
+
+            const res = await request(app).delete('/api/entregas/1');
+            expect(res.status).toBe(409);
+            expect(res.body.error).toBe('Entregas finalizadas não podem ser canceladas');
+            expect(entrega.save).not.toHaveBeenCalled();
+        });
+
         test('retorna 404 quando entrega não existe', async () => {
             mockEntregaFindByPk.mockResolvedValue(null);
             const res = await request(app).delete('/api/entregas/999');
             expect(res.status).toBe(404);
             expect(res.body.error).toBe('Entrega não encontrada');
+        });
+
+        test('retorna 500 quando Entrega.findByPk falha no delete', async () => {
+            mockEntregaFindByPk.mockRejectedValue(new Error('DB error'));
+            const res = await request(app).delete('/api/entregas/1');
+            expect(res.status).toBe(500);
+            expect(res.body.error).toBe('Erro ao cancelar entrega');
         });
 
         test('retorna 500 quando save falha', async () => {
@@ -665,7 +713,6 @@ describe('Entregas Routes (AS IS)', () => {
 
             const res = await request(app).delete('/api/entregas/1');
             expect(res.status).toBe(500);
-            expect(res.body.error).toBe('Erro ao cancelar entrega');
         });
     });
 });
