@@ -523,6 +523,25 @@ describe('Entregas Routes (AS IS)', () => {
             expect(res.body.statusValidos).toBeDefined();
         });
 
+        test('retorna 409 quando transição de estado é inválida', async () => {
+            const entrega = {
+                status: 'ENTREGUE',
+                numero_pedido: 'PED-1',
+                save: jest.fn(),
+            };
+            mockEntregaFindByPk.mockResolvedValue(entrega);
+
+            const res = await request(app)
+                .patch('/api/entregas/1/status')
+                .send({ status: 'PENDENTE' });
+
+            expect(res.status).toBe(409);
+            expect(res.body.error).toBe('Transição de estado inválida');
+            expect(res.body.de).toBe('ENTREGUE');
+            expect(res.body.para).toBe('PENDENTE');
+            expect(res.body.transicoesPermitidas).toEqual([]);
+        });
+
         test('retorna 500 quando Entrega.findByPk falha no status', async () => {
             mockEntregaFindByPk.mockRejectedValue(new Error('DB error'));
 

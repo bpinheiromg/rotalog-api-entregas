@@ -14,6 +14,7 @@ const { Op } = require('sequelize');
 const { sequelize } = require('../config/database');
 const { permitirRoles, verificarPropriedade } = require('../middleware/authorization');
 const logger = require('../utils/logger');
+const { podeTransicionar, transicoesPermitidas, STATUS_VALIDOS } = require('../utils/stateMachine');
 
 /**
  * GET /api/entregas - Listar todas as entregas
@@ -250,13 +251,19 @@ router.patch('/:id/status', permitirRoles('admin', 'driver'), async (req, res) =
         req.entrega = entrega;
 
         verificarPropriedade(req, res, async function () {
-            // FIXME: Validação de status fraca
-            const statusValidos = ['PENDENTE', 'ATRIBUIDA', 'EM_TRANSITO', 'ENTREGUE', 'CANCELADA'];
-            if (!statusValidos.includes(status)) {
-                return res.status(400).json({ error: 'Status inválido', statusValidos });
+            if (!STATUS_VALIDOS.includes(status)) {
+                return res.status(400).json({ error: 'Status inválido', statusValidos: STATUS_VALIDOS });
             }
 
-            // FIXME: Sem validação de transição de estado (pode ir de ENTREGUE para PENDENTE)
+            if (!podeTransicionar(entrega.status, status)) {
+                return res.status(409).json({
+                    error: 'Transição de estado inválida',
+                    de: entrega.status,
+                    para: status,
+                    transicoesPermitidas: transicoesPermitidas(entrega.status),
+                });
+            }
+
             const statusAnterior = entrega.status;
             entrega.status = status;
             entrega.data_atualizacao = new Date();
