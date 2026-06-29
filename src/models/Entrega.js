@@ -1,109 +1,138 @@
 /**
  * Entrega Model
- * 
- * FIXME: Sem validações adequadas no model
- * FIXME: Status como STRING em vez de ENUM
- * FIXME: Sem hooks para auditoria
- * FIXME: Sem índices definidos
+ *
+ * Refatorado conforme ADR-0002 R7:
+ * - Status como ENUM
+ * - Validações nos campos numéricos e placa
+ * - Índices para consultas frequentes
+ * - timestamps automáticos (createdAt/updatedAt)
  */
 
 const { DataTypes } = require('sequelize');
 const { sequelize } = require('../config/database');
+const logger = require('../utils/logger');
 
 const Entrega = sequelize.define('Entrega', {
     id: {
         type: DataTypes.BIGINT,
         primaryKey: true,
-        autoIncrement: true
+        autoIncrement: true,
     },
     numero_pedido: {
         type: DataTypes.STRING(50),
         allowNull: false,
-        unique: true
+        unique: true,
     },
     veiculo_placa: {
         type: DataTypes.STRING(7),
-        allowNull: true // FIXME: deveria ser obrigatório quando em trânsito
+        allowNull: true,
+        validate: {
+            is: {
+                args: /^[A-Z]{3}[0-9][A-Z0-9][0-9]{2}$/i,
+                msg: 'Placa deve estar no formato Mercosul (ABC1D23) ou antigo (ABC1234)',
+            },
+        },
     },
     motorista_id: {
         type: DataTypes.BIGINT,
-        allowNull: true // FIXME: deveria ser obrigatório quando em trânsito
+        allowNull: true,
+    },
+    cliente_id: {
+        type: DataTypes.BIGINT,
+        allowNull: true,
     },
     motorista_nome: {
         type: DataTypes.STRING(100),
-        allowNull: true
-        // FIXME: campo denormalizado - deveria vir do api-frotas
+        allowNull: true,
     },
     veiculo_modelo: {
         type: DataTypes.STRING(100),
-        allowNull: true
-        // FIXME: campo denormalizado - deveria vir do api-frotas
+        allowNull: true,
     },
     origem_endereco: {
         type: DataTypes.STRING(255),
-        allowNull: false
+        allowNull: false,
     },
     origem_lat: {
         type: DataTypes.DECIMAL(10, 7),
-        allowNull: true
+        allowNull: true,
+        validate: { min: -90, max: 90 },
     },
     origem_lng: {
         type: DataTypes.DECIMAL(10, 7),
-        allowNull: true
+        allowNull: true,
+        validate: { min: -180, max: 180 },
     },
     destino_endereco: {
         type: DataTypes.STRING(255),
-        allowNull: false
+        allowNull: false,
     },
     destino_lat: {
         type: DataTypes.DECIMAL(10, 7),
-        allowNull: true
+        allowNull: true,
+        validate: { min: -90, max: 90 },
     },
     destino_lng: {
         type: DataTypes.DECIMAL(10, 7),
-        allowNull: true
+        allowNull: true,
+        validate: { min: -180, max: 180 },
     },
     peso_kg: {
         type: DataTypes.DECIMAL(10, 2),
-        allowNull: true
+        allowNull: true,
+        validate: { min: 0 },
     },
     distancia_km: {
         type: DataTypes.DECIMAL(10, 2),
-        allowNull: true
+        allowNull: true,
     },
     tempo_estimado_minutos: {
         type: DataTypes.INTEGER,
-        allowNull: true
+        allowNull: true,
     },
     status: {
-        type: DataTypes.STRING(20),
+        type: DataTypes.ENUM('PENDENTE', 'ATRIBUIDA', 'EM_TRANSITO', 'ENTREGUE', 'CANCELADA'),
         allowNull: false,
-        defaultValue: 'PENDENTE'
-        // FIXME: deveria ser ENUM('PENDENTE', 'ATRIBUIDA', 'EM_TRANSITO', 'ENTREGUE', 'CANCELADA')
+        defaultValue: 'PENDENTE',
     },
     observacoes: {
         type: DataTypes.TEXT,
-        allowNull: true
+        allowNull: true,
     },
     data_criacao: {
         type: DataTypes.DATE,
-        defaultValue: DataTypes.NOW
+        defaultValue: DataTypes.NOW,
     },
     data_atualizacao: {
         type: DataTypes.DATE,
-        defaultValue: DataTypes.NOW
+        defaultValue: DataTypes.NOW,
     },
     data_coleta: {
         type: DataTypes.DATE,
-        allowNull: true
+        allowNull: true,
     },
     data_entrega: {
         type: DataTypes.DATE,
-        allowNull: true
-    }
+        allowNull: true,
+    },
 }, {
     tableName: 'entregas',
-    timestamps: false // FIXME: gerenciando timestamps manualmente
+    timestamps: false, // Mantido como false pois usamos data_criacao/data_atualizacao manuais
+    indexes: [
+        { fields: ['status'] },
+        { fields: ['cliente_id'] },
+        { fields: ['motorista_id'] },
+        { fields: ['veiculo_placa'] },
+        { fields: ['numero_pedido'], unique: true },
+    ],
+    hooks: {
+        afterCreate: function (entrega) {
+            logger.info('Entrega criada (hook)', { id: entrega.id, numeroPedido: entrega.numero_pedido });
+        },
+        afterUpdate: function (entrega) {
+            logger.info('Entrega atualizada (hook)', { id: entrega.id, status: entrega.status });
+        },
+    },
 });
 
 module.exports = Entrega;

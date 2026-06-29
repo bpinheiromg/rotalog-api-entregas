@@ -1,0 +1,773 @@
+openapi: 3.0.3
+info:
+  title: RotaLog – API Entregas
+  description: >
+    Microsserviço de gestão de entregas, despacho e rastreamento do monorepo RotaLog.
+
+    Stack: Node.js + Express 4.x, PostgreSQL (schema `entregas`), ORM Sequelize.
+
+    Autenticação: JWT (HS256, issuer `rotalog-auth`, audience `rotalog-api`) via header
+    `Authorization: Bearer <token>`. Roles: `admin`, `cliente`, `driver`.
+
+    Nota: o endpoint `/api/rastreamento` é público (FIXME conhecido — sem auth).
+  version: 1.0.0
+  contact:
+    name: RotaLog Dev Team
+
+servers:
+  - url: http://localhost:3000
+    description: Desenvolvimento local
+  - url: https://entregas.rotalog.example.com
+    description: Produção (placeholder)
+
+tags:
+  - name: Health
+    description: Verificação de saúde do serviço
+  - name: Auth
+    description: Autenticação e refresh tokens (JWT)
+  - name: Entregas
+    description: Ciclo de vida de entregas (requer auth + RBAC)
+  - name: Rastreamento
+    description: Eventos de rastreamento (público)
+  - name: Frotas
+    description: Proxy de consulta ao api-frotas (requer auth)
+
+security:
+  - bearerAuth: []
+
+paths:
+  /api/health:
+    get:
+      tags: [Health]
+      summary: Health check
+      description: Retorna estado do serviço e dependências.
+      security: []
+      responses:
+        '200':
+          description: Serviço operacional.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+              example:
+                service: api-entregas
+                status: UP
+                timestamp: '2026-06-28T12:00:00.000Z'
+                version: 1.0.0
+                dependencies:
+                  database: UNKNOWN
+                  api-frotas: UNKNOWN
+                  api-notificacoes: UNKNOWN
+
+  /api/auth/login:
+    post:
+      tags: [Auth]
+      summary: Login (emite par access + refresh token)
+      description: >
+        Em produção validaria credenciais. Aqui aceita `{ user_id, email?, role }`
+        para gerar o par de tokens.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            example:
+              user_id: 42
+              email: user@rotalog.com
+              role: admin
+      responses:
+        '200':
+          description: Par de tokens gerado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPair'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /api/auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Rotaciona refresh token
+      description: Troca um refresh token válido por um novo par (access + refresh).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '200':
+          description: Novo par de tokens.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPair'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Logout (revoga família de tokens)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LogoutRequest'
+      responses:
+        '200':
+          description: Logout realizado.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: Logout realizado com sucesso
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/entregas:
+    get:
+      tags: [Entregas]
+      summary: Lista entregas (paginado)
+      parameters:
+        - in: query
+          name: veiculo
+          schema: { type: string }
+          description: Filtro por placa do veículo.
+        - in: query
+          name: status
+          schema: { $ref: '#/components/schemas/Status' }
+        - in: query
+          name: motorista_id
+          schema: { type: integer }
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1, default: 1 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+        - in: query
+          name: trackingLimit
+          schema: { type: integer, minimum: 0, maximum: 20, default: 5 }
+      responses:
+        '200':
+          description: Página de entregas.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Entrega' }
+                  total: { type: integer, example: 15 }
+                  page: { type: integer, example: 2 }
+                  limit: { type: integer, example: 10 }
+                  totalPages: { type: integer, example: 2 }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Entregas]
+      summary: Cria entrega
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EntregaCreate'
+      responses:
+        '201':
+          description: Entrega criada.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Entrega'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/entregas/stats:
+    get:
+      tags: [Entregas]
+      summary: Estatísticas agregadas (admin)
+      responses:
+        '200':
+          description: Estatísticas por status.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    status: { $ref: '#/components/schemas/Status' }
+                    total: { type: string }
+                    distancia_media: { type: string }
+                    peso_medio: { type: string }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/entregas/{id}:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema: { type: integer }
+    get:
+      tags: [Entregas]
+      summary: Busca entrega por ID (verifica propriedade)
+      responses:
+        '200':
+          description: Entrega encontrada.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Entrega'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [Entregas]
+      summary: Atualiza entrega (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EntregaUpdate'
+      responses:
+        '200':
+          description: Entrega atualizada.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Entrega'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [Entregas]
+      summary: Cancela entrega (admin, verifica propriedade/estado)
+      responses:
+        '200':
+          description: Entrega cancelada.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/entregas/pedido/{numeroPedido}:
+    parameters:
+      - in: path
+        name: numeroPedido
+        required: true
+        schema: { type: string }
+    get:
+      tags: [Entregas]
+      summary: Busca entrega por número do pedido (verifica propriedade)
+      responses:
+        '200':
+          description: Entrega encontrada.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Entrega'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/entregas/{id}/status:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema: { type: integer }
+    patch:
+      tags: [Entregas]
+      summary: Atualiza status (máquina de estados)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StatusUpdate'
+      responses:
+        '200':
+          description: Status atualizado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Entrega'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Transição de status inválida.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Erro'
+                  - type: object
+                    properties:
+                      de: { $ref: '#/components/schemas/Status' }
+                      para: { $ref: '#/components/schemas/Status' }
+                      transicoesPermitidas:
+                        type: array
+                        items: { $ref: '#/components/schemas/Status' }
+
+  /api/entregas/{id}/atribuir:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema: { type: integer }
+    patch:
+      tags: [Entregas]
+      summary: Atribui veículo e motorista (validação externa no api-frotas)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EntregaAtribuir'
+      responses:
+        '200':
+          description: Entrega atribuída.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Entrega'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          description: Falha ao comunicar com api-frotas.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Erro'
+
+  /api/rastreamento/{entregaId}:
+    parameters:
+      - in: path
+        name: entregaId
+        required: true
+        schema: { type: integer }
+    get:
+      tags: [Rastreamento]
+      summary: Lista eventos de rastreamento
+      security: []
+      responses:
+        '200':
+          description: Eventos da entrega.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Rastreamento' }
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [Rastreamento]
+      summary: Registra evento de rastreamento
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RastreamentoCreate'
+      responses:
+        '201':
+          description: Evento registrado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Rastreamento'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/rastreamento/{entregaId}/ultimo:
+    parameters:
+      - in: path
+        name: entregaId
+        required: true
+        schema: { type: integer }
+    get:
+      tags: [Rastreamento]
+      summary: Último evento de rastreamento
+      security: []
+      responses:
+        '200':
+          description: Último evento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Rastreamento'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/rastreamento/pedido/{numeroPedido}:
+    parameters:
+      - in: path
+        name: numeroPedido
+        required: true
+        schema: { type: string }
+    get:
+      tags: [Rastreamento]
+      summary: Rastreamento agregado por número do pedido
+      security: []
+      responses:
+        '200':
+          description: Rastreamento do pedido.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  pedido: { type: string }
+                  status: { $ref: '#/components/schemas/Status' }
+                  origem: { type: string }
+                  destino: { type: string }
+                  data_criacao: { type: string, format: date-time }
+                  data_entrega: { type: string, format: date-time }
+                  eventos:
+                    type: array
+                    items: { $ref: '#/components/schemas/Rastreamento' }
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/frotas/veiculos/disponiveis:
+    get:
+      tags: [Frotas]
+      summary: Lista veículos disponíveis (proxy api-frotas)
+      responses:
+        '200':
+          description: Lista de veículos.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '502':
+          description: Falha ao comunicar com api-frotas.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Erro'
+
+  /api/frotas/veiculos/{placa}:
+    parameters:
+      - in: path
+        name: placa
+        required: true
+        schema: { type: string }
+    get:
+      tags: [Frotas]
+      summary: Busca veículo por placa (proxy api-frotas)
+      responses:
+        '200':
+          description: Veículo encontrado.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          description: Falha ao comunicar com api-frotas.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Erro'
+
+  /api/frotas/veiculos/{placa}/disponibilidade:
+    parameters:
+      - in: path
+        name: placa
+        required: true
+        schema: { type: string }
+    get:
+      tags: [Frotas]
+      summary: Verifica disponibilidade do veículo (proxy api-frotas)
+      responses:
+        '200':
+          description: Resultado da disponibilidade.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  disponivel: { type: boolean }
+                  motivo: { type: string }
+                  veiculo:
+                    type: object
+                    additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '502':
+          description: Falha ao comunicar com api-frotas.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Erro'
+
+  /api/frotas/motoristas/{id}:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema: { type: integer }
+    get:
+      tags: [Frotas]
+      summary: Busca motorista por ID (proxy api-frotas)
+      responses:
+        '200':
+          description: Motorista encontrado.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          description: Falha ao comunicar com api-frotas.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Erro'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: JWT (HS256, issuer `rotalog-auth`, audience `rotalog-api`).
+
+  responses:
+    BadRequest:
+      description: Dados inválidos.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Erro'
+    Unauthorized:
+      description: Autenticação necessária ou token inválido.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Erro'
+    Forbidden:
+      description: Acesso negado (role sem permissão).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Erro'
+    NotFound:
+      description: Recurso não encontrado.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Erro'
+
+  schemas:
+    Status:
+      type: string
+      enum: [PENDENTE, ATRIBUIDA, EM_TRANSITO, ENTREGUE, CANCELADA]
+
+    Entrega:
+      type: object
+      properties:
+        id: { type: integer, example: 1 }
+        numero_pedido: { type: string, example: PED-001 }
+        veiculo_placa: { type: string, nullable: true, example: ABC1D23 }
+        motorista_id: { type: integer, nullable: true, example: 7 }
+        cliente_id: { type: integer, nullable: true, example: 42 }
+        motorista_nome: { type: string, nullable: true, example: João Silva }
+        veiculo_modelo: { type: string, nullable: true, example: Fiorino }
+        origem_endereco: { type: string, example: Rua A, 100 }
+        origem_lat: { type: number, format: double, nullable: true, example: -23.55 }
+        origem_lng: { type: number, format: double, nullable: true, example: -46.63 }
+        destino_endereco: { type: string, example: Rua B, 200 }
+        destino_lat: { type: number, format: double, nullable: true }
+        destino_lng: { type: number, format: double, nullable: true }
+        peso_kg: { type: number, format: double, nullable: true, example: 12.5 }
+        distancia_km: { type: number, format: double, nullable: true, example: 30 }
+        tempo_estimado_minutos: { type: integer, nullable: true, example: 45 }
+        status: { $ref: '#/components/schemas/Status' }
+        observacoes: { type: string, nullable: true }
+        data_criacao: { type: string, format: date-time }
+        data_atualizacao: { type: string, format: date-time }
+        data_coleta: { type: string, format: date-time, nullable: true }
+        data_entrega: { type: string, format: date-time, nullable: true }
+
+    Rastreamento:
+      type: object
+      properties:
+        id: { type: integer, example: 1 }
+        entrega_id: { type: integer, example: 1 }
+        latitude: { type: number, format: double, nullable: true, example: -23.55 }
+        longitude: { type: number, format: double, nullable: true, example: -46.63 }
+        evento: { type: string, example: POSICAO_ATUALIZADA }
+        descricao: { type: string, nullable: true }
+        data_evento: { type: string, format: date-time }
+
+    TokenPair:
+      type: object
+      properties:
+        accessToken: { type: string, example: eyJhbGciOiJIUzI1NiJ9... }
+        refreshToken: { type: string, example: eyJhbGciOiJIUzI1NiJ9... }
+
+    LoginRequest:
+      type: object
+      required: [user_id, role]
+      properties:
+        user_id: { type: integer, example: 42 }
+        email: { type: string, example: user@rotalog.com }
+        role: { type: string, enum: [admin, cliente, driver] }
+
+    RefreshRequest:
+      type: object
+      required: [refreshToken]
+      properties:
+        refreshToken: { type: string }
+
+    LogoutRequest:
+      type: object
+      required: [refreshToken]
+      properties:
+        refreshToken: { type: string }
+
+    EntregaCreate:
+      type: object
+      required: [origem_endereco, destino_endereco]
+      properties:
+        origem_endereco: { type: string, example: Rua A, 100 }
+        destino_endereco: { type: string, example: Rua B, 200 }
+        peso_kg: { type: number, minimum: 0, example: 12.5 }
+        origem_lat: { type: number, minimum: -90, maximum: 90 }
+        origem_lng: { type: number, minimum: -180, maximum: 180 }
+        destino_lat: { type: number, minimum: -90, maximum: 90 }
+        destino_lng: { type: number, minimum: -180, maximum: 180 }
+        observacoes: { type: string, maxLength: 1000 }
+
+    EntregaUpdate:
+      type: object
+      properties:
+        origem_endereco: { type: string }
+        destino_endereco: { type: string }
+        peso_kg: { type: number, minimum: 0 }
+        observacoes: { type: string, maxLength: 1000 }
+
+    EntregaAtribuir:
+      type: object
+      required: [veiculo_placa, motorista_id]
+      properties:
+        veiculo_placa:
+          type: string
+          pattern: '^[A-Z]{3}[0-9][A-Z0-9][0-9]{2}$'
+          example: ABC1D23
+        motorista_id: { type: integer, minimum: 1, example: 7 }
+        motorista_nome: { type: string, maxLength: 100 }
+        veiculo_modelo: { type: string, maxLength: 100 }
+
+    StatusUpdate:
+      type: object
+      required: [status]
+      properties:
+        status: { $ref: '#/components/schemas/Status' }
+
+    RastreamentoCreate:
+      type: object
+      properties:
+        latitude: { type: number, format: double }
+        longitude: { type: number, format: double }
+        evento: { type: string, example: POSICAO_ATUALIZADA }
+        descricao: { type: string }
+
+    Erro:
+      type: object
+      properties:
+        error: { type: string, example: Dados inválidos }
+        detalhes: { type: object, nullable: true }
+
+    Health:
+      type: object
+      properties:
+        service: { type: string, example: api-entregas }
+        status: { type: string, example: UP }
+        timestamp: { type: string, format: date-time }
+        version: { type: string, example: 1.0.0 }
+        dependencies:
+          type: object
+          properties:
+            database: { type: string }
+            api-frotas: { type: string }
+            api-notificacoes: { type: string }
