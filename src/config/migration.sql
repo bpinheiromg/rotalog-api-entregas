@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS entregas (
     motorista_id BIGINT,
     motorista_nome VARCHAR(100),
     veiculo_modelo VARCHAR(100),
+    cliente_id BIGINT,
     origem_endereco VARCHAR(255) NOT NULL,
     origem_lat DECIMAL(10, 7),
     origem_lng DECIMAL(10, 7),
@@ -53,3 +54,10 @@ CREATE TABLE IF NOT EXISTS rastreamentos (
 CREATE INDEX IF NOT EXISTS idx_entregas_status ON entregas(status);
 CREATE INDEX IF NOT EXISTS idx_entregas_numero_pedido ON entregas(numero_pedido);
 CREATE INDEX IF NOT EXISTS idx_rastreamentos_entrega_id ON rastreamentos(entrega_id);
+
+-- Índices adicionais (ADR-0001, ADR-0002 R7)
+-- cliente_id para verificação de propriedade (RBAC)
+CREATE INDEX IF NOT EXISTS idx_entregas_cliente_id ON entregas(cliente_id);
+CREATE INDEX IF NOT EXISTS idx_entregas_motorista_id ON entregas(motorista_id);
+CREATE INDEX IF NOT EXISTS idx_entregas_veiculo_placa ON entregas(veiculo_placa);
+CREATE INDEX IF NOT EXISTS idx_rastreamentos_data_evento ON rastreamentos(data_evento);
